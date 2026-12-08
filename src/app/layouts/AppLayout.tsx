@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   Home,
@@ -10,16 +10,59 @@ import {
   ShieldCheck,
   LogOut,
   Flame,
+  Bell,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../providers/AuthProvider';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/services/api/client';
 import { DashboardSummary } from '@/types';
+import {
+  isPushSupported,
+  getBrowserNotificationPermission,
+  subscribeBrowserToPush,
+  formatTime12h,
+} from '@/services/notifications';
 
 export const AppLayout: React.FC = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [showNotifBanner, setShowNotifBanner] = useState(false);
+  const [enablingNotif, setEnablingNotif] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    const dismissed = localStorage.getItem('padikam_notif_banner_dismissed');
+    const notificationsEnabled = user.settings?.notifications_enabled !== false;
+    if (
+      !dismissed &&
+      notificationsEnabled &&
+      isPushSupported() &&
+      getBrowserNotificationPermission() === 'default'
+    ) {
+      setShowNotifBanner(true);
+    } else {
+      setShowNotifBanner(false);
+    }
+  }, [user]);
+
+  const handleEnableFromBanner = async () => {
+    setEnablingNotif(true);
+    try {
+      const res = await subscribeBrowserToPush(true);
+      if (res.ok || res.reason === 'denied') {
+        setShowNotifBanner(false);
+      }
+    } finally {
+      setEnablingNotif(false);
+    }
+  };
+
+  const handleDismissBanner = () => {
+    localStorage.setItem('padikam_notif_banner_dismissed', '1');
+    setShowNotifBanner(false);
+  };
 
   // Quick summary query for live streak badge in header
   const { data: summary } = useQuery<DashboardSummary>({
@@ -183,6 +226,57 @@ export const AppLayout: React.FC = () => {
 
       {/* Main Screen Content */}
       <main className="main-content">
+        {showNotifBanner && (
+          <div
+            style={{
+              backgroundColor: '#ECFDF5',
+              border: '1px solid #A7F3D0',
+              borderRadius: 'var(--radius-md)',
+              padding: '12px 14px',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '200px' }}>
+              <Bell size={18} color="#059669" style={{ flexShrink: 0 }} />
+              <span style={{ fontSize: '0.84rem', color: '#065F46', lineHeight: 1.35 }}>
+                Get a daily reminder at{' '}
+                <strong>{formatTime12h(user?.settings?.reminder_time || '18:00')}</strong> if you haven't practiced yet.
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={handleEnableFromBanner}
+                disabled={enablingNotif}
+                className="btn btn-sm btn-primary"
+                style={{ fontSize: '0.8rem', padding: '6px 12px' }}
+              >
+                {enablingNotif ? 'Enabling...' : 'Turn On'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDismissBanner}
+                aria-label="Dismiss reminder banner"
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#047857',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
         <Outlet />
       </main>
 

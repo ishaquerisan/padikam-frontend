@@ -22,6 +22,8 @@ export interface UserSettings {
   difficulty_level?: SentenceDifficulty;
   timezone: string;
   notifications_enabled: boolean;
+  reminder_time?: string; // HH:mm (24h), default 18:00
+  last_reminder_sent_date?: string | null;
 }
 
 export interface Category {

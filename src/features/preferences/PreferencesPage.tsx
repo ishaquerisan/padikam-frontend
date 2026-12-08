@@ -4,7 +4,20 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/services/api/client';
 import { Category, UserSettings, SentenceDifficulty } from '@/types';
 import { useAuth } from '@/app/providers/AuthProvider';
-import { Check, Save, Target, FolderTree, Bell, AlertCircle, GraduationCap } from 'lucide-react';
+import { Check, Save, Target, FolderTree, Bell, AlertCircle, GraduationCap, Clock, Send, Smartphone } from 'lucide-react';
+import {
+  isPushSupported,
+  isIosDevice,
+  isStandalonePwa,
+  getBrowserNotificationPermission,
+  getDetectedTimezone,
+  getCurrentDevicePushSubscription,
+  subscribeBrowserToPush,
+  unsubscribeBrowserFromPush,
+  formatTime12h,
+  NotificationStatusResponse,
+  BrowserPermissionState,
+} from '@/services/notifications';
 
 export const PreferencesPage: React.FC = () => {
   const navigate = useNavigate();
@@ -16,6 +29,14 @@ export const PreferencesPage: React.FC = () => {
   const [isSavingDifficulty, setIsSavingDifficulty] = useState(false);
   const [difficultySavedMessage, setDifficultySavedMessage] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<boolean>(true);
+  const [reminderTime, setReminderTime] = useState<string>('18:00');
+  const [browserPermission, setBrowserPermission] = useState<BrowserPermissionState>(() =>
+    getBrowserNotificationPermission(),
+  );
+  const [isDeviceSubscribed, setIsDeviceSubscribed] = useState<boolean>(false);
+  const [isUpdatingNotif, setIsUpdatingNotif] = useState<boolean>(false);
+  const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  const [notifFeedback, setNotifFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -37,6 +58,21 @@ export const PreferencesPage: React.FC = () => {
     queryFn: () => apiClient.get('/user-settings'),
   });
 
+  // Load push notification status
+  const { data: notifStatus, refetch: refetchNotifStatus } = useQuery<NotificationStatusResponse>({
+    queryKey: ['notification-status'],
+    queryFn: () => apiClient.get('/notifications/status'),
+  });
+
+  useEffect(() => {
+    const checkDeviceSub = async () => {
+      setBrowserPermission(getBrowserNotificationPermission());
+      const sub = await getCurrentDevicePushSubscription();
+      setIsDeviceSubscribed(!!sub);
+    };
+    checkDeviceSub();
+  }, []);
+
   useEffect(() => {
     if (userCategories.length > 0) {
       setSelectedCategoryIds(userCategories.map((c) => c.id));
@@ -52,10 +88,126 @@ export const PreferencesPage: React.FC = () => {
         setDifficultyLevel(userSettings.difficulty_level);
       }
       setNotifications(userSettings.notifications_enabled);
+      setReminderTime(userSettings.reminder_time || '18:00');
     } else if (user?.difficulty_level) {
       setDifficultyLevel(user.difficulty_level);
     }
   }, [userSettings, user]);
+
+  const handleToggleNotifications = async () => {
+    const nextEnabled = !notifications;
+    setIsUpdatingNotif(true);
+    setNotifFeedback(null);
+
+    try {
+      if (nextEnabled) {
+        const subResult = await subscribeBrowserToPush(true);
+        setBrowserPermission(getBrowserNotificationPermission());
+
+        if (!subResult.ok) {
+          setNotifFeedback({
+            type: 'error',
+            text: subResult.message || 'Could not enable browser notifications.',
+          });
+          setIsUpdatingNotif(false);
+          return;
+        }
+        setIsDeviceSubscribed(true);
+      } else {
+        await unsubscribeBrowserFromPush();
+        setIsDeviceSubscribed(false);
+      }
+
+      const detectedTz = getDetectedTimezone();
+      await apiClient.put('/user-settings', {
+        notifications_enabled: nextEnabled,
+        reminder_time: reminderTime,
+        timezone: detectedTz,
+      });
+
+      setNotifications(nextEnabled);
+      if (user) {
+        updateUser({
+          ...user,
+          settings: {
+            ...(user.settings || {
+              id: 0,
+              user_id: user.id,
+              daily_target: dailyTarget,
+              timezone: detectedTz,
+              notifications_enabled: nextEnabled,
+            }),
+            notifications_enabled: nextEnabled,
+            reminder_time: reminderTime,
+            timezone: detectedTz,
+          },
+        });
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['user-settings'] });
+      await refetchNotifStatus();
+
+      setNotifFeedback({
+        type: 'success',
+        text: nextEnabled
+          ? `Daily reminders enabled for ${formatTime12h(reminderTime)} on this device!`
+          : 'Daily reminders disabled.',
+      });
+    } catch (err: any) {
+      setNotifFeedback({
+        type: 'error',
+        text: err?.message || 'Failed to update notification settings.',
+      });
+    } finally {
+      setIsUpdatingNotif(false);
+    }
+  };
+
+  const handleSubscribeThisDevice = async () => {
+    setIsUpdatingNotif(true);
+    setNotifFeedback(null);
+    try {
+      const subResult = await subscribeBrowserToPush(true);
+      setBrowserPermission(getBrowserNotificationPermission());
+      if (subResult.ok) {
+        setIsDeviceSubscribed(true);
+        await refetchNotifStatus();
+        setNotifFeedback({
+          type: 'success',
+          text: `This device is now subscribed for daily ${formatTime12h(reminderTime)} reminders!`,
+        });
+      } else {
+        setNotifFeedback({
+          type: 'error',
+          text: subResult.message || 'Could not enable notifications on this device.',
+        });
+      }
+    } finally {
+      setIsUpdatingNotif(false);
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    setIsSendingTest(true);
+    setNotifFeedback(null);
+    try {
+      const res = (await apiClient.post('/notifications/test')) as {
+        sent: boolean;
+        message: string;
+      };
+      setNotifFeedback({
+        type: res.sent ? 'success' : 'error',
+        text: res.message,
+      });
+    } catch (err: any) {
+      setNotifFeedback({
+        type: 'error',
+        text: err?.message || 'Failed to send test notification.',
+      });
+    } finally {
+      setIsSendingTest(false);
+    }
+  };
 
   const handleSelectAndSaveDifficulty = async (level: SentenceDifficulty) => {
     setDifficultyLevel(level);
@@ -113,6 +265,8 @@ export const PreferencesPage: React.FC = () => {
         daily_target: dailyTarget,
         difficulty_level: difficultyLevel,
         notifications_enabled: notifications,
+        reminder_time: reminderTime,
+        timezone: getDetectedTimezone(),
       });
 
       if (user) {
@@ -120,8 +274,17 @@ export const PreferencesPage: React.FC = () => {
           ...user,
           difficulty_level: difficultyLevel,
           settings: {
-            ...(user.settings || { id: 0, user_id: user.id, daily_target: dailyTarget, timezone: 'Asia/Kolkata', notifications_enabled: notifications }),
+            ...(user.settings || {
+              id: 0,
+              user_id: user.id,
+              daily_target: dailyTarget,
+              timezone: getDetectedTimezone(),
+              notifications_enabled: notifications,
+            }),
             difficulty_level: difficultyLevel,
+            notifications_enabled: notifications,
+            reminder_time: reminderTime,
+            timezone: getDetectedTimezone(),
           },
         });
       }
@@ -129,6 +292,7 @@ export const PreferencesPage: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['user-categories'] });
       queryClient.invalidateQueries({ queryKey: ['user-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['notification-status'] });
       queryClient.invalidateQueries({ queryKey: ['lesson'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setSuccessMessage('Preferences updated successfully!');
@@ -438,29 +602,181 @@ export const PreferencesPage: React.FC = () => {
 
       {/* Notification Setting */}
       <div className="card" style={{ marginBottom: '24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Bell size={22} color="var(--color-primary)" />
             <div>
               <h2 style={{ fontSize: '1.05rem', fontWeight: 700 }}>Daily Practice Reminders</h2>
               <p style={{ fontSize: '0.85rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                Receive reminders to maintain your daily streak
+                Get a notification if you haven't completed today's daily practice yet
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => setNotifications(!notifications)}
+            onClick={handleToggleNotifications}
+            disabled={isUpdatingNotif}
             className="btn btn-sm"
             style={{
               backgroundColor: notifications ? 'var(--color-primary)' : 'var(--color-surface-hover)',
               color: notifications ? '#fff' : 'var(--color-text-secondary)',
               fontWeight: 600,
-              minWidth: '80px',
+              minWidth: '92px',
             }}
           >
-            {notifications ? 'Enabled' : 'Disabled'}
+            {isUpdatingNotif ? 'Updating...' : notifications ? 'Enabled' : 'Disabled'}
           </button>
+        </div>
+
+        {/* Daily Alert Time Picker */}
+        <div
+          style={{
+            marginTop: '18px',
+            paddingTop: '16px',
+            borderTop: '1px solid var(--color-border)',
+            opacity: notifications ? 1 : 0.6,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Clock size={18} color="var(--color-primary)" />
+              <div>
+                <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>Daily Alert Time</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+                  Default is 6:00 PM ({getDetectedTimezone()})
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <input
+                type="time"
+                value={reminderTime}
+                disabled={!notifications}
+                onChange={(e) => setReminderTime(e.target.value || '18:00')}
+                aria-label="Daily reminder time"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-surface)',
+                  color: 'var(--color-text-main)',
+                  fontWeight: 700,
+                  fontSize: '0.95rem',
+                }}
+              />
+              <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                {formatTime12h(reminderTime)}
+              </span>
+            </div>
+          </div>
+
+          {/* Quick time presets */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+            {[
+              { label: '8:00 AM', value: '08:00' },
+              { label: '1:00 PM', value: '13:00' },
+              { label: '6:00 PM (Default)', value: '18:00' },
+              { label: '8:00 PM', value: '20:00' },
+              { label: '9:00 PM', value: '21:00' },
+            ].map((preset) => {
+              const active = reminderTime === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  disabled={!notifications}
+                  onClick={() => setReminderTime(preset.value)}
+                  style={{
+                    padding: '6px 11px',
+                    borderRadius: '9999px',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    cursor: notifications ? 'pointer' : 'not-allowed',
+                    border: active ? '1.5px solid var(--color-primary)' : '1px solid var(--color-border)',
+                    backgroundColor: active ? 'var(--color-primary-subtle)' : 'var(--color-surface)',
+                    color: active ? 'var(--color-primary)' : 'var(--color-text-secondary)',
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Device / PWA Subscription Status & Actions */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+              padding: '10px 12px',
+              borderRadius: 'var(--radius-md)',
+              backgroundColor: 'var(--color-surface-hover)',
+              fontSize: '0.82rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-text-secondary)' }}>
+              <Smartphone size={16} color={isDeviceSubscribed && notifications ? '#059669' : '#64748B'} />
+              <span>
+                {!isPushSupported()
+                  ? isIosDevice() && !isStandalonePwa()
+                    ? 'On iPhone/iPad: tap Share -> Add to Home Screen to enable notifications.'
+                    : 'This browser does not support background push notifications.'
+                  : browserPermission === 'denied'
+                    ? 'Notifications are blocked in your browser settings.'
+                    : isDeviceSubscribed && notifications
+                      ? `Active on this device (${notifStatus?.activeSubscriptionsCount ?? 1} connected)`
+                      : notifications
+                        ? 'Not yet enabled on this browser/device.'
+                        : 'Reminders are currently paused.'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {notifications && isPushSupported() && !isDeviceSubscribed && browserPermission !== 'denied' && (
+                <button
+                  type="button"
+                  onClick={handleSubscribeThisDevice}
+                  disabled={isUpdatingNotif}
+                  className="btn btn-sm btn-primary"
+                  style={{ fontSize: '0.78rem', padding: '6px 10px' }}
+                >
+                  Enable on This Device
+                </button>
+              )}
+              {notifications && isDeviceSubscribed && (
+                <button
+                  type="button"
+                  onClick={handleSendTestNotification}
+                  disabled={isSendingTest}
+                  className="btn btn-sm btn-subtle"
+                  style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.78rem', padding: '6px 10px' }}
+                >
+                  <Send size={13} />
+                  <span>{isSendingTest ? 'Sending...' : 'Send Test'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {notifFeedback && (
+            <div
+              style={{
+                marginTop: '12px',
+                padding: '10px 12px',
+                borderRadius: 'var(--radius-md)',
+                fontSize: '0.83rem',
+                fontWeight: 600,
+                backgroundColor: notifFeedback.type === 'success' ? '#ECFDF5' : '#FEE2E2',
+                color: notifFeedback.type === 'success' ? '#065F46' : '#B91C1C',
+                border: `1px solid ${notifFeedback.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
+              }}
+            >
+              {notifFeedback.text}
+            </div>
+          )}
         </div>
       </div>
 

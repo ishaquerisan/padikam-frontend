@@ -2,6 +2,10 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '@/types';
 import { apiClient } from '@/services/api/client';
 import { signInWithGooglePopup } from '@/services/firebase';
+import {
+  syncPushSubscriptionSilently,
+  unsubscribeBrowserFromPush,
+} from '@/services/notifications';
 
 interface AuthContextType {
   user: User | null;
@@ -28,6 +32,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const userData = (await apiClient.get('/auth/me')) as User;
       setUser(userData);
       localStorage.setItem('padikam_user', JSON.stringify(userData));
+      syncPushSubscriptionSilently(userData.settings?.notifications_enabled ?? true).catch(() => {});
     } catch (error) {
       setUser(null);
       localStorage.removeItem('padikam_user');
@@ -61,6 +66,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('padikam_token', res.token);
     localStorage.setItem('padikam_user', JSON.stringify(res.user));
     setUser(res.user);
+    syncPushSubscriptionSilently(res.user.settings?.notifications_enabled ?? true).catch(() => {});
     return res.user;
   };
 
@@ -72,6 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('padikam_token', res.token);
     localStorage.setItem('padikam_user', JSON.stringify(res.user));
     setUser(res.user);
+    syncPushSubscriptionSilently(res.user.settings?.notifications_enabled ?? true).catch(() => {});
     return res.user;
   };
 
@@ -84,11 +91,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('padikam_token', res.token);
     localStorage.setItem('padikam_user', JSON.stringify(res.user));
     setUser(res.user);
+    syncPushSubscriptionSilently(res.user.settings?.notifications_enabled ?? true).catch(() => {});
     return res.user;
   };
 
   const logout = async () => {
     try {
+      await unsubscribeBrowserFromPush();
       await apiClient.post('/auth/logout');
     } catch (e) {
       // Ignore logout network errors
